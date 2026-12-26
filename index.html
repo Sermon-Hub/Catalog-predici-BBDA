@@ -18,8 +18,8 @@
 <a class="skip" href="#continut">Sari la conținut</a>
 <header class="top">
  <div class="wrap top-inner">
-  <a class="brand" href="./" data-home><span class="mark" aria-hidden="true"></span><span>Biserica Creștină Baptistă Dragostea Arad</span></a>
-  <nav id="top-nav" class="top-nav" aria-label="Navigare" hidden><a id="to-list" href="./">Toate predicile</a><button type="button" id="to-search" class="ctl" aria-label="Caută o predică"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></svg></button></nav>
+  <a class="brand" href="./" data-home><span class="mark" aria-hidden="true"></span><span class="name"><span>Biserica Creștină Baptistă</span> <b>Dragostea Arad</b></span></a>
+  <nav id="top-nav" class="top-nav" aria-label="Navigare" hidden><a id="to-list" href="./"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16M4 12h16M4 17.5h10"/></svg><span>Toate predicile</span></a><button type="button" id="to-search" class="ctl" aria-label="Caută o predică"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></svg></button></nav>
   <div class="theme" role="group" aria-label="Tema paginii"><button type="button" data-pick-theme="light" aria-pressed="false" aria-label="Temă deschisă" title="Temă deschisă"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg></button><button type="button" data-pick-theme="dark" aria-pressed="false" aria-label="Temă întunecată" title="Temă întunecată"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.2A8 8 0 0 1 9.8 4.5a8 8 0 1 0 9.7 9.7z"/></svg></button></div>
  </div>
 </header>
@@ -32,18 +32,19 @@
   <section id="latest" class="latest" aria-labelledby="latest-title"></section>
 
   <section class="wrap finder" aria-labelledby="finder-title">
-   <h2 id="finder-title">Toate predicile și studiile biblice</h2>
-   <label class="search"><span class="sr">Caută</span>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></svg>
-    <input id="q" type="search" placeholder="Titlu, predicator sau Ioan 3" autocomplete="off" enterkeyhint="search"></label>
-   <div class="shelf-scroll" id="shelf-scroll"><div id="shelf" class="shelf" role="group" aria-label="Alege cartea din Biblie"></div></div>
-   <div class="filters">
-    <label><span>Predicator</span><select id="predicator"></select></label>
-    <label><span>Temă</span><select id="tema"></select></label>
-    <label><span>An</span><select id="an"></select></label>
-    <label><span>Tip</span><select id="tip"></select></label>
+   <div class="finder-head">
+    <h2 id="finder-title">Toate predicile și studiile biblice</h2>
+    <p id="count" class="count" role="status"></p>
    </div>
-   <p class="count"><span id="count" role="status"></span> <button type="button" id="reset" class="link" hidden>Șterge filtrele</button></p>
+   <label class="search"><span class="sr">Caută după predicator, referință sau temă</span>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></svg>
+    <input id="q" type="search" placeholder="Predicator, referință sau temă" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></label>
+   <div class="tools">
+    <div class="orders" role="group" aria-labelledby="orders-title"><span id="orders-title">Sortează după</span><button type="button" data-order="tema" aria-pressed="false">Tematic<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/></svg></button><button type="button" data-order="referinta" aria-pressed="false">Referință<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/></svg></button><button type="button" data-order="predicator" aria-pressed="false">Predicator<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/></svg></button><button type="button" data-order="data" aria-pressed="false">Dată<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/></svg></button><button type="button" data-order="titlu" aria-pressed="false">Titlu<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6.5 13.5 12 19l5.5-5.5"/></svg></button></div>
+    <div id="picked"></div>
+    <button type="button" id="index-toggle" class="index-toggle" aria-expanded="false" aria-controls="index">Index<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
+    <div id="index" class="index" hidden><div class="index-menu"><button type="button" data-index="tema" aria-expanded="false" aria-controls="index-list">Tematic<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button><button type="button" data-index="carte" aria-expanded="false" aria-controls="index-list">Referință<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button><button type="button" data-index="predicator" aria-expanded="false" aria-controls="index-list">Predicator<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button></div><div id="index-list" class="index-list" hidden></div></div>
+   </div>
    <div id="list"></div>
    <button type="button" id="more" class="more" hidden></button>
   </section>

@@ -6,17 +6,18 @@ const DAYS = ['duminică', 'luni', 'marți', 'miercuri', 'joi', 'vineri', 'sâmb
 const NEW_TESTAMENT = 'Matei';
 const SITE_TITLE = document.title;
 const PAGE_SIZE = 50;
-const FILTERS = ['predicator', 'tema', 'an', 'tip'];
-const TYPES = {predici: 'Predici', studii: 'Studii biblice'};
+const KEYS = ['tema', 'carte', 'predicator'];         // ce se poate alege din index
 const ICONS = '<svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h3v14H8zM13 5h3v14h-3z"/></svg>';
 
 const icon = (cls, paths) => { const s = el('span', 'ico ' + cls); s.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + paths + '</svg>'; return s; };
 const SCREEN = '<rect x="2.5" y="5" width="19" height="14" rx="4"/><path class="solid" d="M10 8.8v6.4l5.4-3.2z"/>';
 const BOOK = '<path d="M12 6.5C10 5 7 4.5 3.5 4.7v13.6c3.5-.2 6.5.3 8.5 1.8 2-1.5 5-2 8.5-1.8V4.7C17 4.5 14 5 12 6.5zM12 6.5v13.6"/>';
+const PHONES = '<path d="M4 15v-2.5a8 8 0 0 1 16 0V15"/><rect x="3.2" y="13.5" width="4.3" height="6.5" rx="1.8"/><rect x="16.5" y="13.5" width="4.3" height="6.5" rx="1.8"/>';
 const DOWN = '<path d="m6 9.5 6 6 6-6"/>';
+const SAVE = '<path d="M12 4v11M7.5 10.8 12 15.3l4.5-4.5M5 19.5h14"/>';
 
 let rows = [], bookOrder = [], byId = new Map();
-let filter = {q: '', carte: '', predicator: '', tema: '', an: '', tip: ''};
+let filter = {q: '', carte: '', predicator: '', tema: ''};
 let shown = PAGE_SIZE;
 let listScroll = 0;
 const outlines = new Map(), texts = new Map();
@@ -25,6 +26,7 @@ let scene = null;                          // pagina predicii deschise: {r, chos
 
 // --- utilitare ---------------------------------------------------------------------------------
 const plain = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const withoutNumber = s => s.replace(/^\d{1,2}[.)]\s+/, '');
 const capital = s => s.charAt(0).toUpperCase() + s.slice(1);
 function el(tag, cls, ...children) {
   const e = document.createElement(tag);
@@ -72,6 +74,7 @@ const sermonUrl = (r, text = false) => './?predica=' + encodeURIComponent(r.id) 
 function listUrl() {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(filter)) if (v) p.set(k, v);
+  if (order !== 'data' || reversed) p.set('ordine', (reversed ? '-' : '') + order);
   const s = p.toString();
   return './' + (s ? '?' + s : '');
 }
@@ -91,7 +94,7 @@ function follow(event, url) {              // navigare în pagină, ca redarea s
 function route(restore) {
   const p = new URLSearchParams(location.search), id = p.get('predica');
   $('notice').hidden = true;
-  $('top-nav').hidden = id === null;
+  $('top-nav').hidden = false;
   scene = null;
   reader.clear();
   if (id !== null) {
@@ -103,6 +106,10 @@ function route(restore) {
     return;
   }
   for (const k of Object.keys(filter)) filter[k] = p.get(k) || '';
+  const wish = p.get('ordine') || 'data';
+  reversed = wish.startsWith('-');
+  order = Object.hasOwn(ORDERS, wish.replace('-', '')) ? wish.replace('-', '') : 'data';
+  openIndex(null);
   $('detail').hidden = true;
   $('detail').replaceChildren();
   $('home').hidden = false;
@@ -113,45 +120,165 @@ function route(restore) {
   scrollTo(0, restore ? listScroll : 0);
 }
 
-// --- filtrare ------------------------------------------------------------------------------------
-// „Ioan 3” sau „1 Corinteni 13:4”: capitolul din pasaj, nu cuvinte răzlețe („Ioan 3” nu înseamnă 1 Ioan 3)
-function passageTest(q) {
-  const m = q.match(/^((?:[1-3]\s+)?[a-z]{3,}(?:\s+[a-z]+)*)\s+(\d{1,3})(?:\s*[:.]\s*(\d{1,3}))?$/);
-  if (!m) return null;
-  const start = new RegExp('(?<![0-9]\\s)(?<![a-z0-9])' + m[1].replace(/\s+/g, '\\s+') + '[a-z]*\\s+(.*)', 'g');
-  return r => {
-    for (const part of r.find.passage.split(';')) for (const hit of part.matchAll(start)) {
-      const range = hit[1].match(/^(\d+)\s*[–-]\s*(\d+)(?![\d:])/);
-      if (range && +range[1] <= +m[2] && +m[2] <= +range[2]) return true;
-      const c = hit[1].match(/^(\d+)(?::(\d+)(?:\s*[–-]\s*(\d+)(?!\d*:))?)?/);
-      if (c && c[1] === m[2] && (!m[3] || !c[2] || (+c[2] <= +m[3] && +m[3] <= +(c[3] || c[2])))) return true;
-    }
-    return false;
+// --- căutarea: predicator, referință aproximativă, temă sau titlu ------------------------------------
+const VERSES = 200;                        // poziția unui verset în carte = capitol * VERSES + verset
+const SINGLE = new Set(['Obadia', 'Filimon', '2 Ioan', '3 Ioan', 'Iuda']);      // un singur capitol: „Iuda 3” e versetul 3
+const SHORT = {mt: 'matei', mc: 'marcu', mr: 'marcu', lc: 'luca', in: 'ioan', fp: 'faptele', ap: 'apocalipsa', dt: 'deuteronom', gn: 'geneza', regi: 'imparati', regilor: 'imparati'};
+const FILLER = new Set(['predica', 'predici', 'despre', 'din', 'de', 'la', 'cu', 'si', 'in', 'pe', 'lui', 'dupa', 'catre', 'evanghelia', 'epistola', 'cartea', 'capitolul', 'versetul', 'pastorul', 'fratele']);
+let books = [], vocabulary = new Set();    // cărțile, pregătite de prepareSearch; cuvintele din nume, titluri, teme și referințe
+const distance = (a, b) => {               // greșeli de tastare: literă lipsă, în plus, schimbată sau două inversate
+  const d = [...Array(a.length + 1)].map((_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] !== b[j - 1]));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+};
+// Cât de departe e cuvântul scris de `word` sau de începutul lui (cuvântul poate fi încă neterminat)
+const slip = (typed, word) => Math.min(distance(typed, word), distance(typed, word.slice(0, typed.length)));
+const tolerance = w => w.length < 4 || /\d/.test(w) ? 0 : w.length < 7 ? 1 : 2;
+// Cărțile numite de un cuvânt: „cor” = 1 și 2 Corinteni, „ioan” = doar Evanghelia, „1 ioan” = epistola
+function bookNames(number, word, typos) {
+  const name = SHORT[word] || (word.startsWith('psalm') ? 'psalmi' : word);
+  const pick = test => {
+    const all = books.filter(b => (!number || b.number === number) && test(b.base));
+    const same = all.filter(b => b.base === name), plainBooks = (same.length ? same : all).filter(b => !b.number);
+    return number || !plainBooks.length ? (same.length ? same : all) : plainBooks;
   };
+  const found = pick(base => base.startsWith(name) || (base.length > 2 && name.startsWith(base)));
+  return found.length || !typos || name.length < 5 ? found : pick(base => slip(name, base) <= tolerance(name) && base[0] === name[0]);
 }
-function queryTest(text) {
-  const q = plain(text).trim();
-  if (!q) return () => true;
-  const passage = passageTest(q);
-  if (passage && rows.some(passage)) return passage;
-  const words = q.split(/[^a-z0-9]+/).filter(Boolean);
-  return r => words.every(w => /^\d+$/.test(w) ? r.find.words.has(w) : r.find.text.includes(' ' + w));
+// Pasajele unei predici, ca intervale: „Luca 15:1–3, 11–24; cadrul: Matei 5–7” → [{book, a, b}…]
+function passageRanges(text) {
+  const out = [], token = /(?<![\d:.–-])([1-3])\s+([a-z]{3,})|([a-z]{3,})|(\d+)(?:[:.](\d+)[a-z]?)?(?:\s*[–-]\s*(\d+)(?:[:.](\d+)[a-z]?)?)?/g;
+  let book = null, chapter = 0, verses = false, open = false, m;
+  const close = () => { if (open) out.push({book, whole: true, a: 0, b: 0}); open = false; };
+  const enter = b => { close(); book = b; chapter = SINGLE.has(b.name) ? 1 : 0; verses = SINGLE.has(b.name); open = true; };
+  while ((m = token.exec(text))) {
+    if (m[2]) {
+      const hit = bookNames(m[1], m[2]);
+      if (hit.length === 1) { enter(hit[0]); continue; }
+      token.lastIndex = m.index;           // „1 și 17”: cifra e un verset, nu începutul unui nume de carte
+      m = /(\d)()()/y.exec(text.slice(m.index)) && [0, 0, 0, 0, m[1]];
+      token.lastIndex += 1;
+    } else if (m[3]) {
+      if (m[3].startsWith('verset')) verses = true;
+      else if (m[3].startsWith('capitol')) verses = false;
+      else if (m[3] !== 'ieremia' || !/plangerile lui $/.test(text.slice(0, m.index))) {
+        const hit = bookNames('', m[3]);
+        if (hit.length === 1 && m[3].length > 2) enter(hit[0]);
+      }
+      continue;
+    }
+    if (!book) continue;
+    const [n, v, to, toVerse] = [+m[4], +m[5], +m[6], +m[7]];
+    open = false;
+    if (v) { chapter = n; verses = true; }
+    const from = v || (verses && chapter ? n : 0);
+    if (!from) chapter = n;
+    const a = chapter * VERSES + from;
+    if (toVerse) chapter = to; else if (to && !from) chapter = to;
+    out.push({book, a, b: chapter * VERSES + (toVerse || (from ? to || from : VERSES - 1))});
+  }
+  close();
+  return out;
 }
-function matching(skip) {
-  const test = queryTest(filter.q);
-  return rows.filter(r => (skip === 'carte' || !filter.carte || r.books.includes(filter.carte)) &&
-    (skip === 'predicator' || !filter.predicator || r.speaker === filter.predicator) &&
-    (skip === 'tema' || !filter.tema || r.tags.includes(filter.tema)) &&
-    (skip === 'an' || !filter.an || r.date.startsWith(filter.an)) &&
-    (skip === 'tip' || !filter.tip || r.category === filter.tip) && test(r));
+// Referința din ce s-a scris: „luca 19”, „1cor 13:4”, „ioan 3 16”, „corinteni 8”, „psalmul 23”; restul rămân cuvinte
+function readReference(q) {
+  const shape = /(?<![a-z0-9])(?:([1-3])\s+)?([a-z]{2,})(?:\s+apostolilor|\s+cantarilor|\s+lui ieremia)?(?:\s+(\d{1,3})(?![\d])(?:\s*[:.,\s]\s*(\d{1,3})(?!\d))?(?:\s*[–-]\s*(\d{1,3})(?!\d))?)?/g;
+  let m;
+  while ((m = shape.exec(q))) {
+    const named = (m[3] || m[1]) && (!FILLER.has(m[2]) || m[2] === 'in') ? bookNames(m[1], m[2], ![...vocabulary].some(w => w.startsWith(m[2]))) : [];
+    if (!named.length) { shape.lastIndex = m.index + (m[1] ? 1 : m[2].length); continue; }
+    const c = +m[3] || 0, v = +m[4] || 0, to = +m[5] || 0;
+    const spans = named.map(book => {
+      if (!c) return {book, a: 0, b: Infinity};
+      const [ch, from] = SINGLE.has(book.name) && !v ? [1, c] : [c, v];
+      return {book, a: ch * VERSES + from, b: from ? ch * VERSES + Math.max(from, to) : Math.max(ch, to) * VERSES + VERSES - 1};
+    });
+    return {spans, rest: q.slice(0, m.index) + ' ' + q.slice(m.index + m[0].length)};
+  }
+  return null;
 }
-function tally(list, values) {
-  const n = new Map();
-  for (const r of list) for (const v of values(r)) n.set(v, (n.get(v) || 0) + 1);
-  return n;
+// 0 = pasajul predicii atinge referința; altfel distanța până la ea; Infinity = altă carte
+function gap(r, spans) {
+  let best = Infinity;
+  for (const s of spans) for (const p of r.find.ranges) if (p.book === s.book) {
+    best = Math.min(best, s.b === Infinity ? 0 : p.whole ? 15 * VERSES : Math.max(0, s.a - p.b, p.a - s.b));
+  }
+  return best;
 }
-function changeFilter(key, value) {
-  filter[key] = value;
+// Rădăcina cuvântului: „smerenia” găsește și „smerenie”, „banii” și „bani”
+function root(w) {
+  for (const end of ['ului', 'ilor', 'elor', 'ul', 'ea', 'a', 'e', 'i', 'u']) if (w.endsWith(end) && w.length - end.length >= 4) return w.slice(0, -end.length);
+  return w;
+}
+function readWords(text, extra) {              // extra = ce rămâne pe lângă o referință: „evanghelia după” nu mai spune nimic
+  const all = text.split(/[^a-z0-9]+/).filter(Boolean), useful = all.filter(w => !FILLER.has(w));
+  return (useful.length || extra ? useful : all).map(w => {
+    if (/^\d+$/.test(w)) return {test: r => r.find.words.has(w), light: x => x === w};
+    let roots = [root(w)];
+    if (!rows.some(r => r.find.text.includes(' ' + roots[0]))) {        // nu există nicăieri: se caută cel mai apropiat cuvânt
+      const near = [...vocabulary].map(x => [slip(w, x), x]).filter(([d, x]) => d <= tolerance(w) && x.length > 2);
+      const least = Math.min(...near.map(([d]) => d));
+      if (near.length) roots = near.filter(([d]) => d === least).map(([, x]) => x);
+    }
+    return {test: r => roots.some(x => r.find.text.includes(' ' + x)), light: x => roots.some(y => x.startsWith(y))};
+  });
+}
+const NEAREST = 6;
+let wanted = {words: [], spans: null};     // ce s-a căutat: pentru evidențierea din rânduri
+function search() {
+  const q = plain(filter.q).replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2').replace(/\b(cap|capitolul|vers|versetul|versetele|v)\b\.?/g, ' ').trim();
+  const reference = readReference(q);
+  wanted = {words: readWords(reference ? reference.rest : q, !!reference), spans: reference && reference.spans};
+  const list = rows.filter(r => (!filter.carte || r.books.includes(filter.carte)) && (!filter.predicator || r.speaker === filter.predicator) &&
+    (!filter.tema || r.tags.includes(filter.tema)) && wanted.words.every(w => w.test(r)));
+  if (!reference) return {exact: list, near: []};
+  const far = list.map(r => [gap(r, reference.spans), r]), exact = far.filter(([d]) => !d).map(([, r]) => r);
+  const near = far.filter(([d]) => d && d < (exact.length ? 5 * VERSES : Infinity)).sort((x, y) => x[0] - y[0]).slice(0, NEAREST).map(([, r]) => r);
+  return {exact, near};
+}
+function prepareSearch() {
+  books = bookOrder.map((name, i) => { const [, number = '', base] = plain(name).match(/^(?:(\d) )?([a-z]+)/); return {name, i, number, base}; });
+  for (const r of rows) {
+    const split = s => plain(s).split(/[^a-z0-9]+/).filter(Boolean);
+    const main = split([r.title, r.speaker, r.passage, r.books.join(' '), r.tags.join(' ')].join(' '));
+    const text = [...main, ...split((r.category === 'studii' ? 'studiu biblic ' : '') + when(r).month + ' ' + r.description)];
+    r.find = {text: ' ' + text.join(' '), words: new Set(text), ranges: passageRanges(plain(r.passage))};
+    for (const w of main) if (/^[a-z]/.test(w)) vocabulary.add(w);
+    byId.set(r.id, r);
+  }
+}
+// Textul cu cuvintele găsite evidențiate
+function lit(text) {
+  const out = [];
+  for (const part of String(text).split(/([\p{L}\p{M}\d]+)/u)) if (part) out.push(wanted.words.some(w => w.light(plain(part))) ? el('mark', '', part) : part);
+  return out;
+}
+
+// --- ordinea -------------------------------------------------------------------------------------
+const collate = new Intl.Collator('ro', {numeric: true}).compare;
+const newest = (a, b) => rows.indexOf(a) - rows.indexOf(b);          // catalogul vine cu cele mai noi primele
+// Cartea sau tema aleasă din index trece înaintea celei principale: altfel „Luca” ar arăta și grupuri din alte cărți
+const mainRange = r => r.find.ranges.find(p => p.book.name === filter.carte) || r.find.ranges[0];
+const mainTag = r => filter.tema || r.tags[0];
+// group = titlul sub care stă predica; `none` = titlul celor fără valoare, mereu la sfârșit
+const ORDERS = {
+  tema: {group: mainTag, by: (a, b) => collate(mainTag(a), mainTag(b)), none: 'Fără temă', says: ['de la A la Z', 'de la Z la A']},
+  referinta: {group: r => mainRange(r)?.book.name, by: (a, b) => { const [x, y] = [mainRange(a), mainRange(b)]; return x.book.i - y.book.i || x.a - y.a; }, none: 'Fără referință', says: ['de la Geneza la Apocalipsa', 'de la Apocalipsa la Geneza']},
+  predicator: {group: r => r.speaker, by: (a, b) => collate(a.speaker, b.speaker), says: ['de la A la Z', 'de la Z la A']},
+  data: {group: r => capital(when(r).month), by: newest, says: ['cele mai noi întâi', 'cele mai vechi întâi']},
+  titlu: {group: () => '', by: (a, b) => collate(a.title, b.title), says: ['de la A la Z', 'de la Z la A']},
+};
+let order = 'data', reversed = false;
+function sorted(list) {
+  const {group, by, none} = ORDERS[order], has = r => !none || group(r), sign = reversed ? -1 : 1;
+  return [...list.filter(has).sort((a, b) => sign * by(a, b) || newest(a, b)), ...list.filter(r => !has(r))].map(r => [group(r) ?? none, r]);
+}
+
+function refresh() {
   shown = PAGE_SIZE;
   history.replaceState(null, '', listUrl());
   syncControls();
@@ -163,100 +290,162 @@ function openFiltered(key, value) {        // din pagina unei predici: lista cu 
   route(false);
   $('finder-title').scrollIntoView();
 }
-
 function syncControls() {
-  if ($('q').value !== filter.q) $('q').value = filter.q;
-  const collate = new Intl.Collator('ro').compare;
-  const options = {
-    predicator: [r => [r.speaker], (a, b) => collate(a, b), 'Toți'],
-    tema: [r => r.tags, (a, b) => collate(a, b), 'Toate'],
-    an: [r => [r.date.slice(0, 4)], (a, b) => b - a, 'Toți'],
-    tip: [r => [r.category], (a, b) => collate(a, b), 'Toate'],
-  };
-  for (const [key, [values, order, all]] of Object.entries(options)) {
-    const counts = tally(matching(key), values);
-    if (filter[key] && !counts.has(filter[key])) counts.set(filter[key], 0);
-    const select = $(key);
-    select.replaceChildren(new Option(all, ''), ...[...counts.keys()].sort(order).map(v => new Option((TYPES[v] || v) + ' (' + counts.get(v) + ')', v)));
-    select.value = filter[key];
-    select.classList.toggle('on', !!filter[key]);
+  if ($('q').value.trim() !== filter.q) $('q').value = filter.q;
+  for (const b of document.querySelectorAll('[data-order]')) {
+    const on = b.dataset.order === order;
+    b.setAttribute('aria-pressed', on);
+    b.classList.toggle('up', on && reversed);
+    b.title = ORDERS[b.dataset.order].says[on && reversed ? 1 : 0];
   }
-  const counts = tally(matching('carte'), r => r.books);
-  const top = Math.max(1, ...counts.values());
-  for (const b of $('shelf').querySelectorAll('.book')) {
-    const n = counts.get(b.value) || 0, picked = filter.carte === b.value;
-    b.querySelector('i').style.height = n ? Math.round(16 + 78 * Math.sqrt(n / top)) + 'px' : '0';
-    b.disabled = !n && !picked;
-    b.setAttribute('aria-pressed', picked);
-    b.title = b.value + ': ' + recordings(n).toLowerCase();
-    b.setAttribute('aria-label', b.title);
-  }
+  $('picked').replaceChildren(...KEYS.filter(k => filter[k]).map(k => {
+    const b = button('pick-off', () => { filter[k] = ''; refresh(); $('index-toggle').focus({preventScroll: true}); }, filter[k], icon('', '<path d="m7 7 10 10M17 7 7 17"/>'));
+    b.setAttribute('aria-label', 'Renunță la ' + filter[k]);
+    return b;
+  }));
 }
-function buildShelf() {
-  const used = new Set(rows.flatMap(r => r.books));
-  const shelf = $('shelf');
-  for (const name of bookOrder) {
-    if (name === NEW_TESTAMENT) shelf.append(el('span', 'gap nt'));
-    if (!used.has(name)) { shelf.append(el('span', 'gap')); continue; }     // carte din care nu s-a predicat încă
-    const b = button('book', () => changeFilter('carte', filter.carte === name ? '' : name),
-      el('span', 'bar', el('i')), el('span', 'name', name));
-    b.value = name;
-    shelf.append(b);
-  }
+
+// --- indexul: tematic, după referință sau după predicator ----------------------------------------------
+const INDEX = {
+  tema: r => r.tags,
+  carte: r => r.books,
+  predicator: r => [r.speaker],
+};
+function openIndex(key) {                  // '' = doar cele trei opțiuni; null = închis
+  $('index').hidden = key === null;
+  $('index-toggle').setAttribute('aria-expanded', key !== null);
+  $('index').classList.toggle('open', !!key);
+  $('index').classList.remove('few');
+  for (const b of document.querySelectorAll('[data-index]')) b.setAttribute('aria-expanded', b.dataset.index === key);
+  const list = $('index-list');
+  list.replaceChildren();
+  list.hidden = !key;
+  if (!key) return;
+  const counts = new Map();
+  for (const r of rows) for (const v of INDEX[key](r)) counts.set(v, (counts.get(v) || 0) + 1);
+  const block = (title, names) => {
+    if (!names.length) return;
+    const items = el('ul');
+    for (const name of names) {
+      const b = button('entry', () => {
+        const again = filter[key] === name;
+        for (const k of ['q', ...KEYS]) filter[k] = '';
+        if (!again) filter[key] = name;
+        openIndex(null);
+        refresh();
+        $('index-toggle').focus({preventScroll: true});
+      }, el('span', '', name), el('span', 'n', String(counts.get(name))));
+      b.setAttribute('aria-pressed', filter[key] === name);
+      items.append(el('li', '', b));
+    }
+    if (title) list.append(el('h3', '', title));
+    list.append(items);
+  };
+  if (key === 'carte') {
+    const start = bookOrder.indexOf(NEW_TESTAMENT), used = bookOrder.filter(x => counts.has(x));
+    block('Vechiul Testament', used.filter(x => bookOrder.indexOf(x) < start));
+    block('Noul Testament', used.filter(x => bookOrder.indexOf(x) >= start));
+  } else block('', [...counts.keys()].sort(collate));
+  $('index').classList.toggle('few', counts.size <= 6);
+  list.scrollTop = 0;
 }
 
 // --- lista ---------------------------------------------------------------------------------------
-function buildRow(r) {
-  const w = when(r);
-  const meta = el('p', 'meta', el('b', '', r.speaker));
-  if (r.passage) meta.append(el('span', '', r.passage));
+function buildRow(r, dated) {              // dated: sub titlul unei luni; altfel rândul își spune singur luna
+  const w = when(r), hits = r.find.ranges.length && wanted.spans && gap(r, wanted.spans) === 0;
+  const meta = el('p', 'meta', el('b', '', ...lit(r.speaker)));
+  if (r.passage) meta.append(el('span', '', ...(hits ? [el('mark', '', r.passage)] : lit(r.passage))));
   if (r.category === 'studii') meta.append(el('span', '', 'studiu biblic'));
-  const row = el('div', 'row', el('p', 'day', el('b', '', String(w.day)), w.half), el('div', 'what', sermonLink('t', r, r.title), meta),
+  const title = sermonLink('t', r, '');
+  title.append(...lit(r.title));
+  const what = el('div', 'what', title, meta);
+  // predica găsită după ceva ce nu se vede în rând: tema sau descrierea
+  const visible = plain([r.title, r.speaker, r.passage].join(' ')).split(/[^a-z0-9]+/);
+  const hidden = wanted.words.filter(x => !visible.some(x.light));
+  const tags = r.tags.filter(t => order === 'tema' || hidden.some(x => plain(t).split(/[^a-z0-9]+/).some(x.light)));
+  if (tags.length) what.append(el('p', 'why', ...tags.flatMap((t, i) => [i ? ', ' : '', ...lit(t)])));
+  else if (hidden.length) {
+    const words = r.description.split(/\s+/), at = words.findIndex(x => plain(x).split(/[^a-z0-9]+/).some(y => hidden.some(h => h.light(y))));
+    if (at >= 0) what.append(el('p', 'why', at > 6 ? '… ' : '', ...lit(words.slice(Math.max(0, at - 6), at + 9).join(' ')), at + 9 < words.length ? ' …' : ''));
+  }
+  const row = el('div', 'row', el('p', 'day', el('b', '', String(w.day)), dated ? w.half : w.month), what,
     el('span', 'len', length(r.duration)), playButton('go', r));
   row.dataset.id = r.id;
   return row;
 }
 function showList() {
-  const found = matching();
-  const active = Object.values(filter).some(Boolean);
-  $('count').textContent = found.length ? recordings(found.length) + (filter.carte ? ' din ' + filter.carte : '') + '.'
-    : 'Nicio înregistrare nu se potrivește. Încearcă alt cuvânt sau renunță la un filtru.';
-  $('reset').hidden = !active;
+  const {exact, near} = search();
+  const n = near.length, items = [...sorted(exact), ...near.map(r => ['Pasaje apropiate', r])];
+  $('count').textContent = exact.length ? recordings(exact.length) + (n ? ' și ' + n + (n === 1 ? ' apropiată' : ' apropiate') : '')
+    : n ? 'Nicio potrivire exactă, ' + n + (n === 1 ? ' apropiată' : ' apropiate') : 'Nicio înregistrare';
   const out = [];
-  let month = '', group = null;
-  for (const r of found.slice(0, shown)) {
-    const w = when(r);
-    if (w.month !== month) { month = w.month; group = el('section', 'month', el('h3', '', capital(month))); out.push(group); }
-    group.append(buildRow(r));
+  let title = null, group = null;
+  items.slice(0, shown).forEach(([name, r], i) => {
+    if (name !== title) { title = name; group = el('section', 'month', name ? el('h3', '', name) : null); out.push(group); }
+    group.append(buildRow(r, order === 'data' && i < exact.length));
+  });
+  if (!exact.length && (!n || (filter.q && KEYS.some(k => filter[k])))) {
+    const picked = KEYS.filter(k => filter[k]).map(k => filter[k]).join(', ');
+    out.unshift(el('p', 'empty', picked && filter.q ? (n ? 'Nimic exact pentru „' : 'Nimic pentru „') + filter.q + '” în ' + picked + '. ' : 'Nicio înregistrare nu se potrivește. Încearcă numele predicatorului, o carte din Biblie sau o temă.',
+      picked && filter.q ? button('link', () => { for (const k of KEYS) filter[k] = ''; refresh(); $('q').focus({preventScroll: true}); }, 'Caută în toate predicile') : null));
   }
   $('list').replaceChildren(...out);
-  const rest = found.length - shown;
+  const rest = items.length - shown;
   $('more').hidden = rest <= 0;
   $('more').textContent = 'Arată încă ' + Math.min(rest, PAGE_SIZE);
   syncPlaying();
 }
 
 // --- cea mai recentă predică -----------------------------------------------------------------------
+// Două turnuri, ca în siglă: în cel îngust e data, în cel lat e imaginea predicii (fără ea rămâne turnul plin)
 async function showLatest() {
   const r = rows.find(x => x.category === 'predici') || rows[0];
   if (!r) return;
-  const h = el('h1');
+  const w = when(r), h = el('h1');
   setHeading(h, r.title);
   h.id = 'latest-title';
   h.replaceChildren(sermonLink('', r, r.title));
-  const inside = el('div', 'inside');
+  const day = el('time', 'tower-day', el('b', '', String(w.day)), ...w.month.split(' ').map(x => el('span', '', x)));
+  day.dateTime = r.date;
+  const view = sermonLink('tower-view', r, '');       // aceeași destinație ca titlul, deci fără oprire la Tab
+  view.tabIndex = -1;
+  view.setAttribute('aria-hidden', 'true');
+  const pair = el('div', 'pair', day, view), inside = el('div', 'wrap inside');
+  if (r.poster) {
+    const image = el('img');
+    image.alt = '';
+    image.addEventListener('error', () => { image.remove(); pair.classList.add('bare'); });
+    image.src = r.poster;
+    view.append(image);
+  } else pair.classList.add('bare');
   $('latest').replaceChildren(el('div', 'wrap latest-inner',
-    el('div', '', el('p', 'when', 'Cea mai recentă predică, ' + when(r).full), h, el('p', 'who', r.speaker + (r.passage ? ', ' + r.passage : '')),
-      el('p', 'about', r.description), actions(r)), inside));
+    el('div', 'latest-text', el('p', 'when', 'Cea mai recentă predică, ' + w.half), h,
+      el('p', 'who', el('b', '', r.speaker), r.passage ? el('span', '', r.passage) : null),
+      el('p', 'about', r.description), actions(r)), pair), inside);
   const o = await outline(r).catch(() => null);
   const points = o ? o.points.filter(p => p.time !== null) : [];
-  if (!points.length) return;
+  if (!points.length) { inside.remove(); return; }
   const list = el('ol', 'moments');
-  for (const p of points.slice(0, 5)) list.append(el('li', '', button('moment', () => play(r, p.time), el('time', '', clock(p.time)), el('span', '', p.title))));
+  for (const p of points.slice(0, 5)) list.append(el('li', '', button('moment', () => play(r, p.time), el('time', '', clock(p.time)), el('span', '', withoutNumber(p.title)))));
   inside.append(el('h2', '', 'Ascultă de la'), list);
 }
+// Trei opțiuni egale: Video, Audio, Citește. Eticheta nu se schimbă; la redare, iconița devine pauză.
 function actions(r) {
-  return el('div', 'acts', playButton('listen', r), r.video ? playButton('watch', r, 'imagine') : null, youtubeLink(r));
+  const option = (label, wanted, paths) => {
+    const b = playButton('opt', r, wanted);
+    b.querySelector('.i-play').innerHTML = paths;
+    b.lastChild.textContent = label;
+    return b;
+  };
+  let video;
+  if (r.video) video = option('Video', 'imagine', SCREEN);
+  else { video = youtubeLink(r); video.className = 'opt'; video.lastChild.textContent = 'Video'; video.title = 'Deschide pe YouTube'; }
+  const read = el('a', 'opt', icon('', BOOK), 'Citește');      // fără text aprobat, pagina predicii arată sumarul
+  read.href = sermonUrl(r, r.text);
+  read.addEventListener('click', event => follow(event, read.href));
+  const note = el('p', 'acts-note');
+  note.dataset.id = r.id;
+  return el('div', '', el('div', 'acts', video, option('Audio', 'sunet', PHONES), read), note);
 }
 
 // --- pagina unei predici -----------------------------------------------------------------------------
@@ -384,7 +573,7 @@ function buildChapters(strip, r, o) {
   list.setAttribute('aria-label', 'Punctele predicii');
   scene.chapters = points.map((p, i) => {
     const end = i + 1 < points.length ? points[i + 1].time : r.duration, fill = el('i');
-    const b = button('', () => playHere(r, p.time), el('time', '', clock(p.time)), el('span', '', p.title.replace(/^\d{1,2}[.)]\s+/, '')));
+    const b = button('', () => playHere(r, p.time), el('time', '', clock(p.time)), el('span', '', withoutNumber(p.title)));
     const line = el('span', 'line', el('span', '', fill)), box = el('div', 'chapter', line, b);
     box.style.flexGrow = Math.max(1, end - p.time);
     list.append(box);
@@ -484,6 +673,13 @@ function buildReading(main, r, summary) {
   track.setAttribute('aria-pressed', String(reader.on));
   track.title = 'Luminează cuvintele pe măsură ce sunt rostite și derulează textul odată cu predica';
   track.hidden = true;
+  const save = r.pdf ? el('a', 'save', icon('', SAVE), 'Descarcă PDF') : null;
+  if (save) {
+    save.href = r.pdf;
+    save.download = (r.speaker + ' - ' + r.title).replace(/[\\/:*?"<>|]+/g, ' ').trim() + '.pdf';
+    save.title = 'Textul predicii, ca PDF';
+    save.hidden = true;
+  }
   async function choose(view, remember) {
     reading = view;
     for (const [key, b] of Object.entries(buttons)) b.setAttribute('aria-pressed', String(key === view));
@@ -493,6 +689,7 @@ function buildReading(main, r, summary) {
     }
     reader.clear();
     track.hidden = true;
+    if (save) save.hidden = view !== 'text';
     if (view === 'sumar') { panel.replaceChildren(...summary); return; }
     let value = null;
     try { value = await part(texts, 'text', r); } catch { /* mesajul de mai jos */ }
@@ -505,7 +702,7 @@ function buildReading(main, r, summary) {
   pick.setAttribute('role', 'group');
   pick.setAttribute('aria-label', 'Ce vrei să citești');
   for (const [key, label] of [['sumar', 'Sumar'], ['text', 'Textul predicii']]) pick.append(buttons[key] = button('', () => choose(key, true), label));
-  main.append(el('div', 'reading-bar', pick, track), panel);
+  main.append(el('div', 'reading-bar', pick, track, save), panel);
   choose(reading === 'text' ? 'text' : 'sumar', false);
 }
 // referințele biblice din frază, discrete: „text” (Ioan 3:16)
@@ -543,9 +740,52 @@ function buildVerses({ref, ver, verses = [], text = '', also = [], read = ''}) {
   quote.spokenParts = [...spoken.querySelectorAll('.v')];        // versiunea citită, pentru „Urmărește textul”
   return quote;
 }
+// Vârful chenarului: arată spre locul din paragraful de deasupra unde e menționat versetul (referința din frază sau, fără ea,
+// capătul paragrafului care îl introduce).
+function addTip(quote, ref, p) {
+  const tip = el('i', 'beak'), plain = s => s.textContent.replace(/^\((?:cf\. )?|\)$/g, '');
+  const spans = [...p.querySelectorAll('.ref')];
+  tip.setAttribute('aria-hidden', 'true');
+  tip.aim = {p, span: spans.find(s => plain(s) === ref) || spans.find(s => plain(s).startsWith(ref))};
+  quote.append(tip);
+  return quote;
+}
+function aimTips() {
+  let last = null;                                               // vârful dinainte: două prea apropiate în același chenar = unul singur
+  for (const tip of document.querySelectorAll('.beak')) {
+    const {p, span} = tip.aim, quote = tip.parentElement, box = quote.getBoundingClientRect();
+    if (!box.width) continue;
+    let spot = span && span.getBoundingClientRect();
+    if (!spot) {
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const line = [...range.getClientRects()].pop();
+      if (!line) continue;
+      spot = {left: line.right - 24, width: 0};
+    }
+    const from = quote.className === 'bunch' ? 26 : quote.querySelector('cite').getBoundingClientRect().right - box.left + 14;       // nu peste referința de pe chenar
+    const x = Math.max(from, Math.min(spot.left + spot.width / 2 - box.left, box.width - 26));
+    tip.style.left = x + 'px';
+    tip.hidden = Boolean(last && last.quote === quote && last.all.some(other => Math.abs(other - x) < 22));
+    last = last && last.quote === quote ? {quote, all: [...last.all, x]} : {quote, all: [x]};
+  }
+}
 function buildText(r, value) {
-  const box = el('div', 'sermon');
-  if (value.sections.some(s => s.blocks.some(b => b.notes))) box.append(el('h2', 'notes-title', 'Referințe biblice'));      // capul coloanei din dreapta
+  const flow = el('div', 'flow'), box = el('div', 'sermon', flow);         // flow: textul și coloana de referințe, sub textul liturgic
+  // textul liturgic: deasupra predicii, dacă începe cu el, altfel la locul unde e citit
+  const liturgic = blocks => {
+    const title = el('h2', '', icon('', BOOK), 'Text liturgic'), panel = el('section', 'opening', title);
+    title.id = 'opening-title';
+    panel.setAttribute('aria-labelledby', title.id);
+    for (const b of blocks) {
+      const quote = buildVerses(b);
+      reader.time(quote, b.t, quote.spokenParts);
+      panel.append(quote);
+    }
+    return panel;
+  };
+  if (value.reading && value.reading.length) flow.before(liturgic(value.reading), el('hr', 'start-line'));
+  if (value.sections.some(s => s.blocks.some(b => b.notes))) flow.append(el('h2', 'notes-title', 'Referințe biblice'));      // capul coloanei din dreapta
   // inițiala mare: primul paragraf care începe cu o literă
   const opening = value.sections.flatMap(s => s.blocks).find(b => b.type === 'paragraph' && /^\p{L}/u.test(b.text) && b.text.length > 160);
   for (const s of value.sections) {
@@ -558,27 +798,36 @@ function buildText(r, value) {
         at.setAttribute('aria-label', 'Ascultă de la ' + clock(first));
         h.prepend(at);
       }
-      box.append(h);
+      flow.append(h);
     }
+    const read = s.blocks.filter(b => b.liturgic);
+    let said = null;                                             // ultimul paragraf
     for (const b of s.blocks) {
-      for (const n of b.notes || []) box.append(el('aside', 'note', n.ref));       // pe margine, în dreptul blocului
-      if (b.type === 'scripture') {
+      for (const n of b.notes || []) flow.append(el('aside', 'note', n.ref));       // pe margine, în dreptul blocului
+      if (b.liturgic) {
+        if (b === read[0]) flow.append(liturgic(read));
+      } else if (b.type === 'scripture') {
         const quote = buildVerses(b);
         reader.time(quote, b.t, quote.spokenParts);
-        box.append(quote);
+        if (said && s.blocks[s.blocks.indexOf(b) - 1]?.type === 'paragraph') addTip(quote, b.ref, said);
+        flow.append(quote);
       } else if (b.type === 'list') {
         const list = el('ol', '', ...b.items.map(t => el('li', '', t)));
         reader.time(list, b.t, [...list.children]);
-        box.append(list);
+        flow.append(list);
       }
-      else if (b.type === 'insert') box.append(el('p', 'key', ...('„' + b.text.replace(/^[„"]|[”"]$/g, '') + '”').split(/(\S*\p{L}-\p{L}\S*)/u).map((t, i) => i % 2 ? el('span', '', t) : t)));      // „ne-a” nu se rupe la capăt de rând
+      else if (b.type === 'insert') flow.append(el('p', 'key', ...('„' + b.text.replace(/^[„"]|[”"]$/g, '') + '”').split(/(\S*\p{L}-\p{L}\S*)/u).map((t, i) => i % 2 ? el('span', '', t) : t)));      // „ne-a” nu se rupe la capăt de rând
       else {
         const p = withRefs(el('p', b === opening ? 'lead' : ''), b.text);
         reader.time(p, b.t, [p]);
-        box.append(p);
+        flow.append(said = p);
       }
       const whole = (b.notes || []).filter(n => n.verses);       // citate pe scurt în paragraf: versetul întreg, în chenar
-      if (whole.length) box.append(el('div', 'whole', ...whole.map(buildVerses)));
+      if (whole.length) {                                          // mai multe din același paragraf stau în același chenar
+        const quotes = whole.map(buildVerses), frame = whole.length > 1 ? el('div', 'bunch', ...quotes) : quotes[0];
+        if (b.type === 'paragraph') for (const n of whole) addTip(frame, n.ref, said);
+        flow.append(frame);
+      }
     }
   }
   return box;
@@ -628,7 +877,7 @@ const reader = {
   },
   // false = textul nu are ore (transcrierea lipsește)
   attach(r, box) {
-    const blocks = [...box.children].filter(node => node.spoken);
+    const blocks = [...box.querySelectorAll('blockquote, ol, p')].filter(node => node.spoken);
     if (!blocks.length) return false;
     reader.r = r; reader.box = box;
     reader.blocks = blocks.map(node => ({node, ...node.spoken, lines: null}));
@@ -766,7 +1015,7 @@ for (const name of ['wheel', 'touchmove']) addEventListener(name, () => { reader
 addEventListener('keydown', event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) reader.userAt = performance.now(); });
 addEventListener('pointerdown', event => { if (event.clientX >= document.documentElement.clientWidth) reader.userAt = performance.now(); });      // bara de derulare
 $('to-line').addEventListener('click', () => reader.back());
-new ResizeObserver(() => reader.measure()).observe($('detail'));
+new ResizeObserver(() => { reader.measure(); aimTips(); }).observe($('detail'));
 document.fonts.addEventListener('loadingdone', () => reader.measure());
 
 // --- player ------------------------------------------------------------------------------------------
@@ -979,13 +1228,16 @@ function syncPlaying() {
   for (const b of document.querySelectorAll('[data-play]')) {
     const r = byId.get(b.dataset.play), here = current === r, mine = here && (b.dataset.mode === mode || b.classList.contains('go')), playing = mine && on;
     b.classList.toggle('playing', playing);
-    if (b.classList.contains('watch')) { b.lastChild.textContent = playing ? 'Pauză' : 'Video'; continue; }
+    if (b.classList.contains('opt')) { b.setAttribute('aria-label', b.lastChild.textContent + (playing ? ', pauză: ' : ': ') + r.title); continue; }
     if (b.classList.contains('start')) continue;
     const saved = here ? 0 : positions[r.id];
     const label = playing ? 'Pauză' : mine ? 'Continuă' : here ? 'Audio' : saved ? 'Continuă de la ' + clock(saved) : 'Ascultă';
-    if (b.classList.contains('listen')) b.lastChild.textContent = label + (label === 'Ascultă' ? ' (' + length(r.duration) + ')' : '');
-    else { b.setAttribute('aria-label', label + ': ' + r.title); b.closest('.row').classList.toggle('current', mine); b.parentNode.classList.toggle('playing', playing); }
+    b.setAttribute('aria-label', label + ': ' + r.title);
+    b.closest('.row').classList.toggle('current', mine);
+    b.parentNode.classList.toggle('playing', playing);
   }
+  const note = document.querySelector('.acts-note'), last = note && byId.get(note.dataset.id);
+  if (last) note.textContent = current !== last && positions[last.id] ? 'Continuă de la ' + clock(positions[last.id]) + ' din ' + clock(last.duration) : length(last.duration);
   placeStage();
   if (current !== reader.r) { reader.off(); $('to-line').hidden = true; }
   reader.run();
@@ -1049,9 +1301,17 @@ addEventListener('pagehide', () => { if (current && !failed) save(); });
 
 // --- pornire -------------------------------------------------------------------------------------------
 let typing = null;
-$('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => changeFilter('q', $('q').value.trim()), 180); });
-for (const key of FILTERS) $(key).addEventListener('change', () => changeFilter(key, $(key).value));
-$('reset').addEventListener('click', () => { for (const k of Object.keys(filter)) filter[k] = ''; changeFilter('q', ''); $('q').focus({preventScroll: true}); });
+$('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => { filter.q = $('q').value.trim(); refresh(); }, 90); });
+$('q').addEventListener('keydown', event => { if (event.key === 'Enter' && matchMedia('(pointer:coarse)').matches) $('q').blur(); });      // pe telefon: închide tastatura
+for (const b of document.querySelectorAll('[data-order]')) b.addEventListener('click', () => {
+  reversed = order === b.dataset.order && !reversed;      // încă o apăsare întoarce ordinea
+  order = b.dataset.order;
+  refresh();
+});
+$('index-toggle').addEventListener('click', () => openIndex($('index').hidden ? KEYS.find(k => filter[k]) || '' : null));
+for (const b of document.querySelectorAll('[data-index]')) b.addEventListener('click', () => openIndex(b.getAttribute('aria-expanded') === 'true' ? '' : b.dataset.index));
+document.addEventListener('pointerdown', event => { if (!$('index').hidden && !event.target.closest('#index, #index-toggle')) openIndex(null); });
+$('index').parentNode.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('index').hidden) { openIndex(null); $('index-toggle').focus(); } });
 $('more').addEventListener('click', () => {
   const next = shown;
   shown += PAGE_SIZE;
@@ -1059,11 +1319,14 @@ $('more').addEventListener('click', () => {
   $('list').querySelectorAll('.t')[next]?.focus({preventScroll: true});
 });
 document.querySelector('[data-home]').addEventListener('click', event => follow(event, './'));
+const glide = (target, block) => target.scrollIntoView({block, behavior: calm.matches ? 'auto' : 'smooth'});
 $('to-list').addEventListener('click', event => {
+  if (!$('home').hidden) { event.preventDefault(); glide($('finder-title'), 'start'); return; }      // suntem deja pe pagina cu lista
   follow(event, $('to-list').href);
   if (event.defaultPrevented) scrollTo(0, listScroll);
 });
 $('to-search').addEventListener('click', () => {
+  if (!$('home').hidden) { glide($('q'), 'center'); $('q').focus({preventScroll: true}); return; }    // filtrele alese rămân
   history.pushState(null, '', './');
   route(false);
   $('q').scrollIntoView({block: 'center'});
@@ -1083,13 +1346,8 @@ history.scrollRestoration = 'manual';
     $('notice').textContent = 'Lista predicilor nu s-a încărcat. Verifică legătura la internet și reîncarcă pagina.';
     return;
   }
-  for (const r of rows) {
-    const text = plain([r.title, r.speaker, r.passage, r.books.join(' '), r.tags.join(' '), r.description].join(' ')).split(/[^a-z0-9]+/);
-    r.find = {text: ' ' + text.join(' '), words: new Set(text), passage: plain(r.passage)};
-    byId.set(r.id, r);
-  }
+  prepareSearch();
   if (!rows.length) { $('notice').textContent = 'Nu este publicată nicio predică încă.'; return; }
-  buildShelf();
   showLatest();
   route(false);
 })();
