@@ -451,7 +451,7 @@ function actions(r) {
 // --- pagina unei predici -----------------------------------------------------------------------------
 async function part(cache, folder, r) {
   if (!cache.has(r.id)) {
-    const response = await fetch(folder + '/' + encodeURIComponent(r.id) + '.json');
+    const response = await fetch(folder + '/' + encodeURIComponent(r.id) + '.json', {cache: 'no-cache'});
     if (!response.ok && response.status !== 404) throw new Error('HTTP ' + response.status);
     cache.set(r.id, response.ok ? await response.json() : null);
   }
@@ -634,7 +634,7 @@ function paintChapters(chapters, at) {
 async function fillRelated(section, r) {
   let found = [];
   try {
-    const response = await fetch('inrudite/' + encodeURIComponent(r.id) + '.json');
+    const response = await fetch('inrudite/' + encodeURIComponent(r.id) + '.json', {cache: 'no-cache'});
     if (response.ok) found = (await response.json()).rows;
   } catch { /* fără sugestii */ }
   if (!found.length || !section.isConnected) return;
@@ -1337,7 +1337,8 @@ history.scrollRestoration = 'manual';
 
 (async () => {
   try {
-    const response = await fetch('catalog.json');
+    // no-cache = întreabă serverul dacă s-a schimbat (304 dacă nu); altfel datele vechi pot trimite la un MP3 șters
+    const response = await fetch('catalog.json', {cache: 'no-cache'});
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const data = await response.json();
     rows = data.rows;
